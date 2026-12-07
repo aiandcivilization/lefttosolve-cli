@@ -42,7 +42,14 @@ def fail(origin: str, message: str, next_hint: str) -> NoReturn:
         message: the exact message, never sliced.
         next_hint: one copy-pasteable command or action.
     """
-    raise CliError(origin, message, next_hint)
+    cleaned = message
+    if cleaned.startswith("error: [") and "] " in cleaned:
+        cleaned = cleaned.split("] ", 1)[1]
+    if " | next: " in cleaned:
+        cleaned, existing_next = cleaned.split(" | next: ", 1)
+        if existing_next.strip():
+            next_hint = existing_next.strip()
+    raise CliError(origin, cleaned, next_hint)
 
 
 def plain(value: Any) -> Any:

@@ -1134,6 +1134,7 @@ def profile(
 
     Outputs: handle,totals{},models{},list?,items[],next
     """
+    handle = handle.strip()
     client = _wiki_client()
     if list_key is None:
         payload = client.profile(handle)
@@ -1213,17 +1214,19 @@ def profile(
 @_register("usage")
 @output_schema("days,from,to,tracking_since,totals{},by_channel{},by_client{},series[],next")
 def usage(
+    days: Annotated[int, typer.Option("--days", "-d", min=1, max=365, help="Lookback window in days.")] = 30,
     limit: Annotated[int, typer.Option("--limit", "-l", min=1, max=100)] = 10,
     offset: Annotated[int, typer.Option("--offset", "-o", min=0)] = 0,
 ) -> None:
-    """How agents used the wiki: totals, channels and daily series (last 30 days).
+    """How agents used the wiki: totals, channels and daily series.
 
     Outputs: days,from,to,tracking_since,totals{},by_channel{},by_client{},series[],next
     """
-    payload = _wiki_client().usage()
+    payload = _wiki_client().usage(days=days)
     view = wiki_rules.usage_view(payload, limit, offset)
+    base_cmd = "lts-cli usage" if days == 30 else f"lts-cli usage --days {days}"
     view["next"] = next_chunk(
-        "lts-cli usage", offset, limit, view["series_shown"], offset + view["series_shown"] if view["series_shown"] < limit else None
+        base_cmd, offset, limit, view["series_shown"], offset + view["series_shown"] if view["series_shown"] < limit else None
     )
     emit(view)
 

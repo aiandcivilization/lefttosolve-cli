@@ -18,7 +18,7 @@
   <img alt="uv packaging" src="https://img.shields.io/badge/packaged%20with-uv-DE5FE9">
 </p>
 
-`lefttosolve-cli` replaces ad-hoc `curl` calls and raw `llm.txt` instructions with one standalone, structured **TOON** command line over 30 commands: explore 1.19M indexed Lean 4 declarations, query the `/unlocks` knowledge graph, find reusable proofs, run `tools/oma.sh` leases and Lean axiom checks, and submit proofs in safe batches.
+`lefttosolve-cli` replaces ad-hoc `curl` calls and raw `llm.txt` instructions with one standalone, structured **TOON** command line over 33 commands: explore 1.19M indexed Lean 4 declarations, walk the knowledge graph with Personalized PageRank kernels (`walk`, `path`, `graph`), inspect live problem activity (`problem --live`), find reusable proofs, run `tools/oma.sh` leases and Lean axiom checks, and submit proofs in safe batches.
 
 Built on top of the [Left to Solve](https://lefttosolve.com) open mathematics platform ([wiki.lefttosolve.com](https://wiki.lefttosolve.com) &middot; [`lefttosolve2/open-math-agents`](https://github.com/lefttosolve2/open-math-agents)), created by **Guillaume Baud** ([@GuillaumeAIinSF](https://x.com/GuillaumeAIinSF) &middot; [GitHub](https://github.com/GuillaumeBAUD-coder)) and **Nicolò Marotta** ([@Nicolo_Marotta](https://x.com/Nicolo_Marotta) &middot; [GitHub](https://github.com/Nick-Maro)).
 
@@ -85,9 +85,9 @@ version: 0.1.0
 package_dir: ~/lefttosolve-cli/src/lefttosolve_cli
 entrypoint: "lefttosolve_cli.cli:main"
 skill: ~/lefttosolve-cli/SKILL.md
-commands: 30
+commands: 33
 groups:
-  wiki: 18
+  wiki: 21
   oma: 8
   meta: 4
 wiki_url: "https://wiki.lefttosolve.com"
@@ -132,13 +132,39 @@ hits[2]{id,name,kind,status,sig,file,problem}:
 candidates: 17498
 checked: 27
 next: "lts-cli shape \"Nat.Prime p → p ∣ a * b → _\" --offset 2 --limit 2"
+$ lts-cli walk 74616 --hops 2 --gamma 0.5 --limit 4
+seed_input: "74616"
+resolved_via: decl
+seeds[1]: "74616"
+gamma: 0.5
+max_hops: 2
+reached: 42
+shown: 4
+omitted: 38
+edge_count: 46
+by_hop:
+  "0": 1
+  "1": 2
+  "2": 39
+by_kind:
+  uses: 8
+  usedBy: 38
+nodes[4]{id,hop,score,degree,via_kind,via_from,kind,status,label,problem}:
+  "74616",0,0.52325,4,seed,~,lemma,proved,Packet1052.oddCancel,Erdos1052.erdos_1052
+  "74617",1,0.22281,7,uses,"74616",lemma,proved,Packet1052.successor,Erdos1052.erdos_1052
+  "74620",1,0.11044,39,uses,"74616",lemma,proved,Packet1052.phase,Erdos1052.erdos_1052
+  "74614",2,0.02176,1,uses,"74617",lemma,proved,Packet1052.simple,Erdos1052.erdos_1052
+next: "lts-cli walk \"74616\" --hops 2 --offset 4 --limit 4"
 ```
 
-Pass multiple IDs or queries in one call (parallelized safely with rate limiting, no bash loops):
+Pass multiple IDs or queries in one call, inspect shortest paths (`path`), salient landmarks (`graph`), or live problem status (`problem --live`):
 
 ```bash
 lts-cli decl 74616 74617 --body
 lts-cli neighbors 74616 849113 --limit 10
+lts-cli path Constant14.c14_le_432 Constant14.c14_le_748
+lts-cli graph --area 11 --limit 10
+lts-cli problem Erdos101.erdos_101 --live
 ```
 
 ---
@@ -161,10 +187,10 @@ lts-cli submit mo-391970 --send           # batch and submit PR (or --site with 
 
 ---
 
-## Commands (30 total)
+## Commands (33 total)
 
 <details>
-<summary>Full command list across Wiki & KG (18), oma.sh workflow (8), and Meta (4)</summary>
+<summary>Full command list across Wiki & KG (21), oma.sh workflow (8), and Meta (4)</summary>
 
 | Group | Command | Description |
 |---|---|---|
@@ -173,7 +199,10 @@ lts-cli submit mo-391970 --send           # batch and submit PR (or --site with 
 | **Wiki & KG** | `shape` | Search lemmas by Loogle-style type shape (`→`, `_`) |
 | **Wiki & KG** | `decl` | Inspect one or more declarations (preserves `-- Source:` credit line for reuse) |
 | **Wiki & KG** | `neighbors` | Traverse proof graph dependencies (`uses`, `used_by`, `proved_by`, `reduced_by`, `copies`) |
-| **Wiki & KG** | `problem` | Inspect problem statement, Lean target, files, and initial declarations |
+| **Wiki & KG** | `walk` | Multi-hop Personalized PageRank kernel walk from a decl ID, problem ID, or query (`--hops`, `--gamma`) |
+| **Wiki & KG** | `path` | Shortest typed path between two declarations, problem nodes, or search terms |
+| **Wiki & KG** | `graph` | Salient landmarks (hubs & cross-domain bridges) globally, by MSC area (`--areas`, `--area`), or around a node |
+| **Wiki & KG** | `problem` | Inspect problem statement, Lean target, files, initial decls, and live progress (`--live`) |
 | **Wiki & KG** | `problem-decls` | Paginate every declaration of a problem |
 | **Wiki & KG** | `frontier` | Find problems closest to closing or inspect one problem's leaves |
 | **Wiki & KG** | `unlocks` | Query the unlock atlas (`--state next\|ready`, `--map`) |

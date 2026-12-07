@@ -13,7 +13,7 @@ runtime dependency.
 | Output | python-toon | `>=0.2.0` | The only stdout format: token-efficient, tabular, and machine-decodable. No JSON mode, no Rich. |
 | Boundary models | Pydantic v2 | `>=2.0` | One typed parse per API payload, camelCase aliases, frozen models, strict validation of our own envelopes. |
 | HTTP | requests | `>=2.31` | Keep-alive sessions, explicit timeouts, full response bodies on error. |
-| Command suggestion | rapidfuzz | `>=3.0` | `suggest "<goal>"` ranks 30 commands by intent without a hand-maintained alias list. |
+| Command suggestion | rapidfuzz | `>=3.0` | `suggest "<goal>"` ranks 33 commands by intent without a hand-maintained alias list. |
 | Build backend | hatchling | latest | `src/` layout, one wheel target, zero setup.py. |
 | Packaging | uv | latest | `uv sync`, `uv run`, `uv lock`: one lock per checkout, never committed. |
 | Boundaries | tach | latest | A Rust AST check that `core` cannot import `adapters`, `adapters` cannot import `core`, and `cli` is the only assembler. |

@@ -24,9 +24,10 @@ from lefttosolve_cli.adapters import oma_adapter
 from lefttosolve_cli.adapters.oma_adapter import OmaError
 from lefttosolve_cli.adapters.site_client import SiteClient
 from lefttosolve_cli.adapters.wiki_client import WikiClient, WikiClientConfig
+from lefttosolve_cli.core import graph as graph_rules
 from lefttosolve_cli.core import oma as oma_rules
 from lefttosolve_cli.core import wiki as wiki_rules
-from lefttosolve_cli.schemas import ToolSettings
+from lefttosolve_cli.schemas import GraphLink, GraphNode, ToolSettings
 from lefttosolve_cli.toon_runtime import (
     ApiError,
     CliError,
@@ -52,6 +53,9 @@ COMMAND_GROUPS: dict[str, list[str]] = {
         "shape",
         "decl",
         "neighbors",
+        "walk",
+        "path",
+        "graph",
         "problem",
         "problem-decls",
         "frontier",
@@ -90,8 +94,11 @@ COMMAND_HINTS: dict[str, str] = {
     "search": "find a lemma by words, a name or a type pattern",
     "shape": "find a lemma by its type shape (Loogle-style pattern)",
     "decl": "one or more declarations by id: signature, file, authors, body",
-    "neighbors": "declarations linked to a graph node (proof dependencies)",
-    "problem": "one problem: statement, Lean target, files, first declarations",
+    "neighbors": "declarations linked to a graph node (1-hop proof dependencies)",
+    "walk": "PPR-kernel multi-hop walk around an id, problem or query (no body bloat)",
+    "path": "shortest typed path between two nodes, problems or search terms",
+    "graph": "global or area Knowledge Graph hubs and cross-domain bridges",
+    "problem": "one problem: statement, files, decls (--live adds frontier, unlocks, reuse, PRs)",
     "problem-decls": "every declaration of a problem, bounded page by page",
     "frontier": "problems close to closing, or one problem's provable leaves",
     "unlocks": "the unlock atlas: hypotheses whose proof closes a problem",
@@ -120,6 +127,8 @@ COMMAND_HINTS: dict[str, str] = {
 
 INTENT_HINTS: dict[str, str] = {
     "find a lemma by words or by type": "search → shape → decl",
+    "navigate multi-hop KG around a topic or node": "walk → path → graph → decl --body",
+    "see live progress on a problem": "problem <id> --live → frontier → unlocks",
     "understand a problem": "problem → problem-decls → frontier → unlocks",
     "reuse a proof written elsewhere": "reuse → reuse-proof",
     "see who proved what": "profiles → profile",
@@ -451,6 +460,11 @@ def features() -> None:
             "status": "on",
             "detail": "decl, neighbors, problem, search, shape, frontier accept lists",
         },
+        {
+            "name": "kg navigation",
+            "status": "on",
+            "detail": "walk (PPR kernel k-hop), path (BFS), graph (hubs & bridges)",
+        },
         {"name": "telemetry", "status": "none", "detail": "this standalone package carries no telemetry"},
     ]
     emit(
@@ -736,17 +750,390 @@ def neighbors(
     )
 
 
+def _merge_neighbor_payload(
+    nodes_map: dict[str, GraphNode],
+    links_seen: dict[tuple[str, str, str], GraphLink],
+    payload: Any,
+) -> list[str]:
+    """Fold a NeighborGraph payload into deduped nodes/links; return neighbor ids."""
+    discovered: list[str] = []
+    center_hit = payload.decl
+    cid = str(center_hit.id)
+    nodes_map.setdefault(
+        cid,
+        GraphNode(
+            id=center_hit.id,
+            label=center_hit.name or cid,
+            kind=center_hit.kind,
+            status=center_hit.status,
+            file=center_hit.file,
+            problem_id=center_hit.problem_id,
+        ),
+    )
+    for rel_kind, hits in (
+        ("uses", payload.uses),
+        ("usedBy", payload.used_by),
+        ("provedBy", payload.proved_by),
+        ("reducedBy", payload.reduced_by),
+    ):
+        for hit in hits:
+            hid = str(hit.id)
+            discovered.append(hid)
+            nodes_map.setdefault(
+                hid,
+                GraphNode(
+                    id=hit.id,
+                    label=hit.name or hid,
+                    kind=hit.kind,
+                    status=hit.status,
+                    file=hit.file,
+                    problem_id=hit.problem_id,
+                ),
+            )
+            src, dst = (cid, hid) if rel_kind == "uses" else (hid, cid)
+            edge_key = (src, dst, rel_kind)
+            links_seen.setdefault(edge_key, GraphLink(source=src, target=dst, kind=rel_kind))
+    return discovered
+
+
+def _resolve_graph_seeds(
+    client: WikiClient, query_or_id: str, *, seed_limit: int = 3
+) -> tuple[list[str], str]:
+    """Resolve a numeric decl id, problem id, or text query into declaration seed ids."""
+    raw = query_or_id.strip()
+    if raw.isdigit():
+        return [raw], "decl"
+    if "." in raw or raw.startswith(("mo-", "oeis-", "arxiv-")):
+        try:
+            pdecls = client.problem_decls(raw, limit=seed_limit)
+            if pdecls.decls:
+                return [str(d.id) for d in pdecls.decls], "problem"
+        except ApiError:
+            pass
+    hits = client.search(raw, limit=seed_limit).hits
+    if hits:
+        return [str(h.id) for h in hits], "search"
+    fail("api", f"no declaration or problem found for {raw!r}", f'lts-cli search "{raw}"')
+
+
+def _gather_subgraph(
+    client: WikiClient,
+    seeds: list[str],
+    *,
+    max_hops: int = 2,
+    expand_cap: int = 6,
+) -> tuple[list[GraphNode], list[GraphLink]]:
+    """Collect a bounded multi-hop ego-graph via /api/graph/<id> and /api/neighbors/<id>."""
+    nodes_map: dict[str, GraphNode] = {}
+    links_seen: dict[tuple[str, str, str], GraphLink] = {}
+    expanded: set[str] = set()
+    frontier: list[str] = []
+
+    numeric_seeds = [s for s in seeds if str(s).isdigit()][:4]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        graph_futs = [pool.submit(client.graph, int(s)) for s in numeric_seeds]
+        nbr_futs = [(s, pool.submit(client.neighbors, int(s))) for s in numeric_seeds]
+        for fut in graph_futs:
+            try:
+                gp = fut.result()
+            except ApiError:
+                continue
+            for n in gp.nodes:
+                nid = str(n.id)
+                nodes_map.setdefault(nid, n)
+                if nid not in seeds:
+                    frontier.append(nid)
+            for lk in gp.links:
+                links_seen.setdefault((str(lk.source), str(lk.target), lk.kind), lk)
+        for sid, fut in nbr_futs:
+            expanded.add(sid)
+            try:
+                nb = fut.result()
+            except ApiError:
+                continue
+            frontier.extend(_merge_neighbor_payload(nodes_map, links_seen, nb))
+
+    if max_hops >= 2 and expand_cap > 0:
+        to_expand = [
+            nid for nid in dict.fromkeys(frontier) if nid not in expanded and nid.isdigit()
+        ][:expand_cap]
+        if to_expand:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                more_futs = [(nid, pool.submit(client.neighbors, int(nid))) for nid in to_expand]
+                for nid, fut in more_futs:
+                    expanded.add(nid)
+                    try:
+                        nb = fut.result()
+                    except ApiError:
+                        continue
+                    _merge_neighbor_payload(nodes_map, links_seen, nb)
+
+    return list(nodes_map.values()), list(links_seen.values())
+
+
+@_register("walk")
+@output_schema("seed_input,resolved_via,seeds[],gamma,max_hops,reached,shown,omitted,edge_count,by_hop{},by_kind{},nodes[]{id,hop,score,degree,via_kind,via_from,kind,status,label,problem},next")
+def walk(
+    seed: Annotated[
+        str,
+        typer.Argument(help="Declaration id (74616), problem id, or search words."),
+    ],
+    hops: Annotated[int, typer.Option("--hops", "-H", min=1, max=3, help="Traversal depth (1-3).")] = 2,
+    gamma: Annotated[
+        float,
+        typer.Option("--gamma", "-g", min=0.1, max=0.95, help="PPR kernel bandwidth (0.1=local, 0.8=wide)."),
+    ] = 0.5,
+    hub_penalty: Annotated[
+        float,
+        typer.Option("--hub-penalty", min=0.0, max=1.0, help="Degree dampening against super-hubs."),
+    ] = 0.5,
+    edge_kind: Annotated[
+        list[str] | None,
+        typer.Option("--edge-kind", help="Filter edges: uses, usedBy, proves, reduces, same, shared, cross."),
+    ] = None,
+    limit: Annotated[int, typer.Option("--limit", "-l", min=1, max=50)] = 15,
+    offset: Annotated[int, typer.Option("--offset", "-o", min=0)] = 0,
+    expand_cap: Annotated[
+        int, typer.Option("--expand-cap", min=0, max=16, help="Max frontier nodes expanded on hop>=2.")
+    ] = 6,
+    exclude_seeds: Annotated[
+        bool, typer.Option("--exclude-seeds", help="Omit hop-0 seed nodes from the ranked output.")
+    ] = False,
+) -> None:
+    """Multi-scale PPR kernel walk from an id, problem or query (SOTA context-efficient).
+
+    Outputs: seed_input,resolved_via,seeds[],gamma,max_hops,reached,shown,omitted,edge_count,by_hop{},by_kind{},nodes[]{id,hop,score,degree,via_kind,via_from,kind,status,label,problem},next
+    """
+    client = _wiki_client()
+    seeds, resolved_via = _resolve_graph_seeds(client, seed)
+    nodes, links = _gather_subgraph(client, seeds, max_hops=hops, expand_cap=expand_cap)
+    summary = graph_rules.k_hop_walk(
+        links,
+        nodes,
+        seeds,
+        max_hops=hops,
+        gamma=gamma,
+        hub_penalty=hub_penalty,
+        limit=limit,
+        offset=offset,
+        edge_kinds=edge_kind,
+        exclude_seeds=exclude_seeds,
+    )
+    first_non_seed = next((row["id"] for row in summary["nodes"] if row["hop"] > 0), seeds[0])
+    next_hint = (
+        f'lts-cli walk "{seed}" --hops {hops} --offset {offset + summary["shown"]} --limit {limit}'
+        if summary["omitted"] > 0
+        else f"lts-cli decl {first_non_seed} --body"
+    )
+    emit(
+        {
+            "seed_input": seed,
+            "resolved_via": resolved_via,
+            **summary,
+            "next": next_hint,
+        }
+    )
+
+
+@_register("path")
+@output_schema("source,target,resolved_mode,found,hops,steps[]{from,to,kind,from_label,to_label},next")
+def path(
+    source: Annotated[str, typer.Argument(help="Start declaration id, problem id, or query.")],
+    target: Annotated[str, typer.Argument(help="Target declaration id, problem id, or query.")],
+    edge_kind: Annotated[
+        list[str] | None, typer.Option("--edge-kind", help="Restrict traversed edge kinds.")
+    ] = None,
+    max_expand: Annotated[
+        int, typer.Option("--max-expand", min=0, max=16, help="Frontier expansions per side when disconnected.")
+    ] = 6,
+) -> None:
+    """Shortest typed path between two declarations, problems or concepts.
+
+    Outputs: source,target,resolved_mode,found,hops,steps[]{from,to,kind,from_label,to_label},next
+    """
+    client = _wiki_client()
+    # Try problem-level global graph directly when both inputs are non-numeric ids.
+    if not source.strip().isdigit() and not target.strip().isdigit():
+        gp = client.graph(limit=500)
+        node_ids = {str(n.id) for n in gp.nodes}
+        if source.strip() in node_ids and target.strip() in node_ids:
+            res = graph_rules.shortest_path_steps(
+                gp.links, gp.nodes, source.strip(), target.strip(), edge_kinds=edge_kind
+            )
+            emit(
+                {
+                    **res,
+                    "resolved_mode": "problem_graph",
+                    "next": f"lts-cli problem {target.strip()}",
+                }
+            )
+            return
+
+    src_seeds, _ = _resolve_graph_seeds(client, source, seed_limit=1)
+    dst_seeds, _ = _resolve_graph_seeds(client, target, seed_limit=1)
+    src_id, dst_id = src_seeds[0], dst_seeds[0]
+    nodes, links = _gather_subgraph(
+        client, [src_id, dst_id], max_hops=2 if max_expand > 0 else 1, expand_cap=max_expand
+    )
+    res = graph_rules.shortest_path_steps(links, nodes, src_id, dst_id, edge_kinds=edge_kind)
+    next_hint = (
+        f"lts-cli decl {src_id} {dst_id}"
+        if res["found"]
+        else f"lts-cli walk {src_id} --hops 3"
+    )
+    emit({**res, "resolved_mode": "decl_graph", "next": next_hint})
+
+
+@_register("graph")
+@output_schema("scope,nodes_total,links_total,landmarks[]{id,role,score,degree,cross_degree,weight,kind,status,label,problem},next")
+def graph(
+    node: Annotated[
+        str | None, typer.Argument(help="Optional declaration id (or query) to centre the graph on.")
+    ] = None,
+    area: Annotated[str | None, typer.Option("--area", "-a", help="MSC area code (e.g. 11).")] = None,
+    areas: Annotated[bool, typer.Option("--areas", help="Show the MSC area-level bridge graph.")] = False,
+    limit: Annotated[int, typer.Option("--limit", "-l", min=1, max=100)] = 15,
+) -> None:
+    """Global or area Knowledge Graph: salient hubs and cross-domain bridges.
+
+    Outputs: scope,nodes_total,links_total,landmarks[]{id,role,score,degree,cross_degree,weight,kind,status,label,problem},next
+    """
+    client = _wiki_client()
+    if areas:
+        payload = client.graph_areas()
+        scope = "areas"
+        next_hint = "lts-cli graph --area 11"
+    elif area is not None:
+        payload = client.graph_area(area, limit=max(50, limit * 5))
+        scope = f"area:{area}"
+        next_hint = f"lts-cli library {area}"
+    elif node is not None:
+        seeds, _ = _resolve_graph_seeds(client, node, seed_limit=1)
+        payload = client.graph(int(seeds[0]))
+        scope = f"node:{seeds[0]}"
+        next_hint = f"lts-cli walk {seeds[0]} --hops 2"
+    else:
+        payload = client.graph(limit=max(50, limit * 5))
+        scope = "global"
+        next_hint = "lts-cli graph --areas"
+
+    landmarks = graph_rules.salient_landmarks(payload.links, payload.nodes, limit=limit)
+    top_id = str(landmarks[0]["id"]) if landmarks else "~"
+    if scope == "global" and top_id != "~":
+        next_hint = f"lts-cli problem {top_id} --live"
+    emit(
+        {
+            "scope": scope,
+            "nodes_total": len(payload.nodes),
+            "links_total": len(payload.links),
+            "landmarks": landmarks,
+            "next": next_hint,
+        }
+    )
+
+
+def _gather_problem_live(client: WikiClient, problem_id: str) -> dict[str, Any]:
+    """Fetch frontier, unlocks, reuse and competing open PRs for one problem."""
+    frontier_data: dict[str, Any] = {"status": "none"}
+    unlock_rows: list[dict[str, Any]] = []
+    reuse_rows: list[dict[str, Any]] = []
+    competing: dict[str, Any] = {"open_prs": "~"}
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        f_fut = pool.submit(client.frontier_problem, problem_id)
+        u_fut = pool.submit(client.unlocks, problem=problem_id, state="next", limit=5)
+        r_fut = pool.submit(client.reuse, problem=problem_id, limit=5)
+        pr_fut = pool.submit(oma_adapter.search_competing_prs, [problem_id])
+
+        try:
+            f_item = f_fut.result()
+            first_leaf = f_item.leaves[0] if f_item.leaves else None
+            reuse_open = next(
+                (lf.reuse_open_id for lf in f_item.leaves if lf.reuse_open_id is not None),
+                None,
+            )
+            frontier_data = {
+                "ready": f_item.ready,
+                "open_needed": f_item.open_needed,
+                "leaves": len(f_item.leaves),
+                "activity": f_item.activity,
+                "reduced": f_item.reduced,
+                "settled": f_item.settled,
+                "next_leaf": (first_leaf.node or first_leaf.name) if first_leaf else "~",
+                "reuse_open": reuse_open if reuse_open is not None else "~",
+            }
+        except ApiError:
+            pass
+        try:
+            u_page = u_fut.result()
+            unlock_rows = [
+                {
+                    "node": row.node or "~",
+                    "state": row.state,
+                    "decl": row.node_decl_id if row.node_decl_id is not None else "~",
+                    "reduction": (
+                        (row.reduction.get("target") or row.reduction.get("name") or "~")
+                        if isinstance(row.reduction, dict)
+                        else (row.reduction or "~")
+                    ),
+                }
+                for row in u_page.items
+            ]
+        except ApiError:
+            pass
+        try:
+            r_page = r_fut.result()
+            reuse_rows = [
+                {
+                    "open": r.open_id,
+                    "state": r.state,
+                    "ok": r.ok,
+                    "proof_file": short(r.proof_file, 60),
+                }
+                for r in r_page.candidates
+            ]
+        except ApiError:
+            pass
+        try:
+            prs = pr_fut.result()
+            if prs:
+                pr = prs[0]
+                competing = {
+                    "open_prs": pr.total,
+                    "error": pr.error or "~",
+                    "urls": [
+                        str(it.get("html_url") or it.get("url") or "~")
+                        for it in pr.items[:3]
+                    ],
+                }
+        except Exception as exc:  # noqa: BLE001
+            competing = {"open_prs": "~", "error": str(exc)}
+
+    return {
+        "frontier": frontier_data,
+        "unlocks_next": unlock_rows,
+        "reuse_candidates": reuse_rows,
+        "github": competing,
+    }
+
+
 @_register("problem")
-@output_schema("problem,title,source,upstream,statement,lean,files_total,decls_total,progress,files[],decls[],next")
+@output_schema("problem,title,source,upstream,statement,lean,files_total,decls_total,progress,files[],decls[],live?,next")
 def problem(
     ids: Annotated[list[str], typer.Argument(help="One or more problem ids.")],
     limit: Annotated[int, typer.Option("--limit", "-l", min=1, max=100)] = 10,
+    live: Annotated[
+        bool,
+        typer.Option("--live", help="Include live developments: frontier, unlocks, reuse and open PRs."),
+    ] = False,
 ) -> None:
     """One problem: statement, Lean target, files and a bounded declaration list.
 
-    Outputs: problem,title,source,upstream,statement,lean,files_total,decls_total,progress,files[],decls[],decls_shown,next
+    Outputs: problem,title,source,upstream,statement,lean,files_total,decls_total,progress,files[],decls[],decls_shown,live?,next
     """
     client = _wiki_client()
+    if live and len(ids) > 1:
+        fail("tool", "--live handles one problem at a time", f"lts-cli problem {ids[0]} --live")
     results = _fan_out(ids, client.problem)
     errors = [{"problem": item, "error": error} for item, _, error in results if error is not None]
     if len(ids) == 1:
@@ -756,10 +1143,16 @@ def problem(
         view = wiki_rules.problem_view(payload)
         view["decls"] = view["decls"][:limit]
         view["decls_shown"] = len(view["decls"])
+        if live:
+            view["live"] = _gather_problem_live(client, ids[0])
         view["next"] = (
-            f"lts-cli problem-decls {ids[0]} --limit 25"
-            if payload.total_decls > len(view["decls"])
-            else f"lts-cli reuse --problem {ids[0]}"
+            f"lts-cli walk {ids[0]} --hops 2"
+            if live
+            else (
+                f"lts-cli problem-decls {ids[0]} --limit 25"
+                if payload.total_decls > len(view["decls"])
+                else f"lts-cli reuse --problem {ids[0]}"
+            )
         )
         emit(view)
         return

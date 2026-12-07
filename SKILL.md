@@ -44,7 +44,7 @@ its `output_schema`, so one read is enough to chain two commands.
 
 | Group | Commands |
 |---|---|
-| Wiki & KG | `info` `search` `shape` `decl` `neighbors` `problem` `problem-decls` `frontier` `unlocks` `library` `reuse` `reuse-proof` `dossier` `profiles` `profile` `usage` `impact` `physics` |
+| Wiki & KG | `info` `search` `shape` `decl` `neighbors` `walk` `path` `graph` `problem` `problem-decls` `frontier` `unlocks` `library` `reuse` `reuse-proof` `dossier` `profiles` `profile` `usage` `impact` `physics` |
 | oma.sh | `setup-check` `open-prs` `next` `release` `brief` `explore` `check` `submit` |
 | Meta | `inspect` `features` `suggest` `show-env` |
 
@@ -56,7 +56,10 @@ lts-cli search add_comm --status proved
 lts-cli shape "Nat.Prime p → p ∣ a * b → _"
 lts-cli decl 1081485 --body
 lts-cli neighbors 1081485
-lts-cli problem mo-391970
+lts-cli walk 1081485 --hops 2 --gamma 0.5 --limit 15
+lts-cli path 74616 74617
+lts-cli graph --area 11 --limit 15
+lts-cli problem mo-391970 --live
 lts-cli problem-decls mo-391970 --limit 25 --offset 25
 lts-cli frontier --max-open 1 --limit 10
 lts-cli frontier mo-391970

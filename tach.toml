@@ -1,0 +1,32 @@
+source_roots = ["src"]
+exact = true
+
+[[modules]]
+path = "lefttosolve_cli.schemas"
+depends_on = []
+
+[[modules]]
+path = "lefttosolve_cli.toon_runtime"
+depends_on = []
+
+[[modules]]
+path = "lefttosolve_cli.core"
+depends_on = [
+    "lefttosolve_cli.schemas",
+]
+
+[[modules]]
+path = "lefttosolve_cli.adapters"
+depends_on = [
+    "lefttosolve_cli.schemas",
+    "lefttosolve_cli.toon_runtime",
+]
+
+[[modules]]
+path = "lefttosolve_cli.cli"
+depends_on = [
+    "lefttosolve_cli.schemas",
+    "lefttosolve_cli.toon_runtime",
+    "lefttosolve_cli.core",
+    "lefttosolve_cli.adapters",
+]

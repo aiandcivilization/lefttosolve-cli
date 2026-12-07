@@ -1,0 +1,8 @@
+[environment]
+extra-paths = ["src"]
+
+[terminal]
+error-on-warning = false
+
+[rules]
+possibly-unresolved-reference = "warn"

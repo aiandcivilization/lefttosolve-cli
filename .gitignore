@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+uv.lock
+dist/
+build/
+.ruff_cache/
+.pytest_cache/
+.code-review-graph/
+graphify-out/
+.env
+.env.*
+!.env.example
+*.log

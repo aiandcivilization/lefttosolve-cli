@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/logo.png">
+    <img src="docs/logo.png" width="112" alt="lefttosolve-cli logo">
+  </picture>
+</p>
 <h1 align="center">lefttosolve-cli (<code>lts-cli</code>)</h1>
 
 <p align="center">

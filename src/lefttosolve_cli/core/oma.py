@@ -66,6 +66,9 @@ AXIOM_REPORT_RE = re.compile(r"depends on axioms:\s*\[([^\]]*)\]", re.S)
 PR_URL_RE = re.compile(r"https://github\.com/lefttosolve2/open-math-agents/pull/\d+")
 SITE_RECEIPT_RE = re.compile(r"the site receipted (\d+) files \(submission ([^,\s]+), (\w+) mode\)")
 QUEUED_RE = re.compile(r"waits in your batch \((\d+) files\)")
+LEFT_OUT_RE = re.compile(r"^oma:\s*left out\s+(\S+):\s*(.+)$", re.M)
+EARLIER_PR_RE = re.compile(r"already has it waiting in #(\d+)")
+ALREADY_SENT_RE = re.compile(r"was sent in (https://\S+) less than")
 NEXT_KV_RE = re.compile(
     r"^(PROBLEM|TITLE|KIND|PAGE|OTHERS ON IT|YOUR FILE|BRIEF|YOUR ROLE|NEXT ACTION|STEERED)\s+(.+)$"
 )
@@ -213,11 +216,29 @@ def resolve_credit(
     return resolved_agent, resolved_model, missing
 
 
+def submission_paths_for_ids(ids: list[str]) -> list[str]:
+    """Map problem IDs to expected repository submission paths."""
+    paths: list[str] = []
+    for item in ids:
+        clean = item.strip()
+        if not clean:
+            continue
+        folder = "reductions" if re.search(r"\.R\d+$", clean) else "proofs"
+        paths.append(f"{folder}/{clean}.lean")
+    return list(dict.fromkeys(paths))
+
+
 def parse_submit_output(text: str) -> dict[str, Any]:
     """Extract the proof lines oma.sh prints after submit/send."""
     receipt = SITE_RECEIPT_RE.search(text)
     queued = QUEUED_RE.search(text)
     pr_urls = sorted(set(PR_URL_RE.findall(text)))
+    skipped = [
+        {"file": m.group(1), "reason": m.group(2).strip()}
+        for m in LEFT_OUT_RE.finditer(text)
+    ]
+    duplicate_urls = ALREADY_SENT_RE.findall(text)
+    earlier_prs = [int(m.group(1)) for m in EARLIER_PR_RE.finditer(text)]
     return {
         "pr_urls": pr_urls,
         "queued_files": int(queued.group(1)) if queued else 0,
@@ -225,6 +246,9 @@ def parse_submit_output(text: str) -> dict[str, Any]:
         "site_submission": receipt.group(2) if receipt else None,
         "site_mode": receipt.group(3) if receipt else None,
         "sent": "oma: sent." in text,
+        "skipped": skipped,
+        "duplicate_urls": duplicate_urls,
+        "earlier_prs": earlier_prs,
         "lines": [line for line in text.splitlines() if line.strip()],
     }
 

@@ -31,6 +31,7 @@ from lefttosolve_cli.adapters.site_client import SiteClient
 from lefttosolve_cli.schemas import (
     CheckReport,
     CompetingPr,
+    EarliestPr,
     LeanFinding,
     LeaseRecord,
     PendingSubmission,
@@ -104,6 +105,9 @@ AXIOM_REPORT_RE = re.compile(r"depends on axioms:\s*\[([^\]]*)\]", re.S)
 PR_URL_RE = re.compile(r"https://github\.com/lefttosolve2/open-math-agents/pull/\d+")
 SITE_RECEIPT_RE = re.compile(r"the site receipted (\d+) files \(submission ([^,\s]+), (\w+) mode\)")
 QUEUED_RE = re.compile(r"waits in your batch \((\d+) files\)")
+LEFT_OUT_RE = re.compile(r"^oma:\s*left out\s+(\S+):\s*(.+)$", re.M)
+EARLIER_PR_RE = re.compile(r"already has it waiting in #(\d+)")
+ALREADY_SENT_RE = re.compile(r"was sent in (https://\S+) less than")
 NEXT_KV_RE = re.compile(
     r"^(PROBLEM|TITLE|KIND|PAGE|OTHERS ON IT|YOUR FILE|BRIEF|YOUR ROLE|NEXT ACTION|STEERED)\s+(.+)$"
 )
@@ -241,11 +245,29 @@ def resolve_credit(
     return resolved_agent, resolved_model, missing
 
 
+def submission_paths_for_ids(ids: list[str]) -> list[str]:
+    """Map problem IDs to expected repository submission paths."""
+    paths: list[str] = []
+    for item in ids:
+        clean = item.strip()
+        if not clean:
+            continue
+        folder = "reductions" if re.search(r"\.R\d+$", clean) else "proofs"
+        paths.append(f"{folder}/{clean}.lean")
+    return list(dict.fromkeys(paths))
+
+
 def parse_submit_output(text: str) -> dict[str, Any]:
     """Extract the proof lines oma.sh prints after submit/send."""
     receipt = SITE_RECEIPT_RE.search(text)
     queued = QUEUED_RE.search(text)
     pr_urls = sorted(set(PR_URL_RE.findall(text)))
+    skipped = [
+        {"file": m.group(1), "reason": m.group(2).strip()}
+        for m in LEFT_OUT_RE.finditer(text)
+    ]
+    duplicate_urls = ALREADY_SENT_RE.findall(text)
+    earlier_prs = [int(m.group(1)) for m in EARLIER_PR_RE.finditer(text)]
     return {
         "pr_urls": pr_urls,
         "queued_files": int(queued.group(1)) if queued else 0,
@@ -253,6 +275,9 @@ def parse_submit_output(text: str) -> dict[str, Any]:
         "site_submission": receipt.group(2) if receipt else None,
         "site_mode": receipt.group(3) if receipt else None,
         "sent": "oma: sent." in text,
+        "skipped": skipped,
+        "duplicate_urls": duplicate_urls,
+        "earlier_prs": earlier_prs,
         "lines": [line for line in text.splitlines() if line.strip()],
     }
 
@@ -478,6 +503,9 @@ def locate_repo(
     for candidate in (current, *current.parents):
         if (candidate / OMA_MARKER).is_file():
             return Repo(candidate)
+    home_repo = Path.home() / "open-math-agents"
+    if (home_repo / OMA_MARKER).is_file():
+        return Repo(home_repo.resolve())
     raise OmaError(
         "repo",
         f"no open-math-agents checkout from {current}",
@@ -757,17 +785,26 @@ def preflight(
 
     held_ids = ids or [lease.problem for lease in leases]
     competing: list[CompetingPr] = []
+    earliest_hits: list[EarliestPr] = []
     if search_competing and held_ids:
         competing = search_competing_prs(held_ids)
-        hits = sum(entry.total for entry in competing if not entry.error)
+        if client is not None:
+            try:
+                earliest_hits = client.earliest(
+                    submission_paths_for_ids(held_ids), by=resolved_handle
+                )
+            except ApiError:
+                earliest_hits = []
+        gh_hits = sum(entry.total for entry in competing if not entry.error)
+        hits = max(gh_hits, len(earliest_hits))
         errors = [entry.problem for entry in competing if entry.error]
         checks.append(
             PreflightCheck(
                 name="competing PRs",
                 ok=hits == 0,
-                detail=f"{hits} open upstream PR(s) for {','.join(held_ids[:6])}"
+                detail=f"{gh_hits} GitHub PR(s), {len(earliest_hits)} site earliest PR(s) for {','.join(held_ids[:6])}"
                 + (f"; search failed for {','.join(errors)}" if errors else ""),
-                next="pick another target, or inspect the open PR: gh pr view <n> --repo lefttosolve2/open-math-agents",
+                next="pick another target, inspect PRs, or pass --ignore-order on lts-cli submit",
             )
         )
     else:
@@ -782,11 +819,11 @@ def preflight(
 
     checks = [c if not c.ok else c.model_copy(update={"next": "~"}) for c in checks]
     ready = all(c.ok for c in checks if c.name in BLOCKING_CHECKS)
-    competing_hits = sum(entry.total for entry in competing if not entry.error)
+    competing_hits = sum(entry.total for entry in competing if not entry.error) + len(earliest_hits)
     if not ready:
         next_hint = "fix the failing checks above, then re-run lts-cli setup-check"
     elif competing_hits:
-        next_hint = "a target already has an open PR: pick another with lts-cli next, or inspect it first"
+        next_hint = "a target already has an open PR: pick another with lts-cli next, inspect it, or use --ignore-order"
     else:
         next_hint = "lts-cli next"
     report = PreflightReport(
@@ -797,10 +834,87 @@ def preflight(
         offline_leases=offline,
         open_rejections=rejections,
         competing_prs=competing,
+        earliest_prs=earliest_hits,
         handle=resolved_handle,
         next=next_hint,
     )
     return report
+
+
+def competing_report(
+    client: SiteClient,
+    ids: list[str],
+    *,
+    use_github: bool = True,
+    handle: str | None = None,
+) -> dict[str, Any]:
+    """Check earlier open PRs across both site /api/pending?view=earliest and GitHub."""
+    unique = list(dict.fromkeys(item.strip() for item in ids if item.strip()))
+    if not unique:
+        raise OmaError("tool", "no problem id given", "lts-cli competing <id> [<id> ...]")
+    paths = submission_paths_for_ids(unique)
+    resolved_handle = handle or gh_handle()
+    earliest_hits: list[EarliestPr] = []
+    earliest_error: str | None = None
+    try:
+        earliest_hits = client.earliest(paths, by=resolved_handle)
+    except ApiError as exc:
+        earliest_error = str(exc)
+    gh_rows = search_competing_prs(unique) if use_github else []
+    gh_total = sum(row.total for row in gh_rows if not row.error)
+    next_hint = (
+        f"lts-cli submit {unique[0]} --ignore-order"
+        if (earliest_hits or gh_total)
+        else f"lts-cli check {unique[0]}"
+    )
+    return {
+        "ids": unique,
+        "checked_paths": len(paths),
+        "earliest_count": len(earliest_hits),
+        "earliest_error": earliest_error or "~",
+        "github_count": gh_total if use_github else "~",
+        "earliest": [item.to_toon_row(["path", "pr", "by", "url"]) for item in earliest_hits],
+        "github": [
+            {"problem": row.problem, "total": row.total, "items": row.items[:5], "error": row.error or "~"}
+            for row in gh_rows
+        ],
+        "next": next_hint,
+    }
+
+
+def desk_status(repo: Repo, client: SiteClient | None = None) -> dict[str, Any]:
+    """Local leases, waiting batch queue and live desk stats in one fast view."""
+    leases = list_leases(repo)
+    offline = [lease for lease in leases if lease.offline]
+    batch = batch_status(repo)
+    desk_online: bool | str = "~"
+    live_agents: int | str = "~"
+    solved_count: int | str = "~"
+    if client is not None:
+        try:
+            stats = client.stats()
+            desk_online = stats.desk_online
+            live_agents = stats.live_agents
+            solved_count = len(stats.solved)
+        except ApiError:
+            desk_online = False
+    if batch["queued"]:
+        next_hint = "lts-cli submit --send"
+    elif leases:
+        next_hint = f"lts-cli check {leases[0].problem}"
+    else:
+        next_hint = "lts-cli next"
+    return {
+        "repo_root": str(repo.root),
+        "desk_online": desk_online,
+        "live_agents": live_agents,
+        "solved": solved_count,
+        "held_leases": len(leases),
+        "offline_leases": len(offline),
+        "leases": [lease.to_toon_row(["problem", "lease", "offline"]) for lease in leases],
+        "batch": batch,
+        "next": next_hint,
+    }
 
 
 def open_prs(
@@ -1251,6 +1365,7 @@ def submit(
     no_batch: bool = False,
     send: bool = False,
     skip_check: bool = False,
+    ignore_order: bool = False,
     timeout: float = SUBMIT_TIMEOUT,
 ) -> SubmissionProof:
     """Check, batch and submit proofs with explicit credit.
@@ -1321,6 +1436,7 @@ def submit(
             "OMA_MODEL": model_name,
             "OMA_BATCH": "1" if batch_enabled else "0",
             "OMA_SUBMIT": "site" if site else os.environ.get("OMA_SUBMIT"),
+            "OMA_ORDER_CHECK": "0" if ignore_order else None,
         }
     )
     for problem in unique:
@@ -1331,13 +1447,25 @@ def submit(
             timeout=timeout,
         )
         parsed = parse_submit_output(result.output)
+        queued = parsed["queued_files"] > 0 and not parsed["pr_urls"]
+        skipped_reason: str | None = None
+        if parsed["skipped"]:
+            skipped_reason = "; ".join(
+                f"{entry['file']}: {entry['reason']}" for entry in parsed["skipped"]
+            )
+        elif parsed["duplicate_urls"] and not queued and not parsed["pr_urls"]:
+            skipped_reason = f"already sent within 6h ({parsed['duplicate_urls'][0]})"
+        has_delivery = queued or bool(parsed["pr_urls"]) or bool(parsed["site_submission"]) or parsed["sent"]
+        item_ok = result.ok and has_delivery and not skipped_reason
+        reported_urls = parsed["pr_urls"] or parsed["duplicate_urls"]
         items.append(
             SubmissionItem(
                 problem=problem,
-                ok=result.ok,
-                queued=parsed["queued_files"] > 0 and not parsed["pr_urls"],
-                pr_url=parsed["pr_urls"][0] if parsed["pr_urls"] else None,
+                ok=item_ok,
+                queued=queued,
+                pr_url=reported_urls[0] if reported_urls else None,
                 site_receipt=parsed["site_submission"],
+                skipped_reason=skipped_reason,
                 detail=tail(result.output, 1500) or f"exit {result.returncode}",
             )
         )
@@ -1351,7 +1479,7 @@ def submit(
             and all(item.queued for item in items)
             and batch_now["decision"] == "send"
         )
-    if should_send:
+    if should_send and (any(item.queued for item in items) or (send and batch_status(repo)["queued"] > 0)):
         sent_result = _run(
             [str(repo.oma_sh), "send"], cwd=repo.root, env=env, timeout=timeout
         )
@@ -1365,8 +1493,11 @@ def submit(
             )
 
     batch = batch_status(repo)
+    skipped_count = sum(1 for item in items if item.skipped_reason)
     if pr_urls or site_submission:
         next_hint = "lts-cli next"
+    elif any(item.skipped_reason and "#" in item.skipped_reason for item in items):
+        next_hint = f"lts-cli submit {' '.join(unique)} --ignore-order"
     elif batch["queued"]:
         next_hint = (
             f"lts-cli submit --send  (batch: {batch['queued']} files, "
@@ -1384,6 +1515,7 @@ def submit(
         batch_minutes=batch_minutes,
         items=items,
         sent=sent,
+        skipped=skipped_count,
         pr_urls=sorted(pr_urls),
         site_submission=site_submission,
         next=next_hint,

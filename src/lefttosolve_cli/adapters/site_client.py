@@ -9,13 +9,15 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import quote
 
 import requests
 
 from lefttosolve_cli.schemas import (
+    UPSTREAM_REPO,
+    EarliestPr,
     PendingPayload,
     PhysicsPayload,
     SiteProblemsPayload,
@@ -148,3 +150,64 @@ class SiteClient:
     def pending_page(self, path: str) -> PendingPayload:
         """Follow the ``next`` link of a pending page."""
         return PendingPayload.model_validate(self._get(path).json())
+
+    def earliest(self, paths: Sequence[str], *, by: str | None = None) -> list[EarliestPr]:
+        """Earlier open PRs per submission path from ``/api/pending?view=earliest``."""
+        unique = list(dict.fromkeys(p.strip() for p in paths if p.strip()))
+        if not unique:
+            return []
+        chunks: list[list[str]] = []
+        current: list[str] = []
+        current_len = 0
+        for item in unique:
+            encoded_len = len(quote(item, safe=""))
+            if current and (current_len + encoded_len + 1 > 5500 or len(current) >= 200):
+                chunks.append(current)
+                current = []
+                current_len = 0
+            current.append(item)
+            current_len += encoded_len + (1 if current_len else 0)
+        if current:
+            chunks.append(current)
+
+        me = (by or "").strip().lower()
+        id_map: dict[str, list[str]] = {}
+        for p in unique:
+            stem = p.split("/", 1)[-1]
+            if stem.endswith(".lean"):
+                stem = stem[:-5]
+            id_map.setdefault(stem.lower(), []).append(p)
+
+        results: list[EarliestPr] = []
+        seen: set[tuple[str, int]] = set()
+        for chunk in chunks:
+            params: dict[str, Any] = {"view": "earliest", "paths": ",".join(chunk)}
+            if by:
+                params["by"] = by
+            payload = self._get("/api/pending", params).json()
+            earliest_map = payload.get("earliest") if isinstance(payload, dict) else None
+            if not isinstance(earliest_map, dict):
+                continue
+            for key, entry in earliest_map.items():
+                if not isinstance(entry, dict):
+                    continue
+                pr = entry.get("pr")
+                author = entry.get("by")
+                if not (isinstance(pr, int) and not isinstance(pr, bool) and pr > 0):
+                    continue
+                if isinstance(author, str) and me and author.lower() == me:
+                    continue
+                matched_paths = [key] if key in unique else id_map.get(str(key).lower(), [str(key)])
+                for matched in matched_paths:
+                    if (matched, pr) in seen:
+                        continue
+                    seen.add((matched, pr))
+                    results.append(
+                        EarliestPr(
+                            path=matched,
+                            pr=pr,
+                            by=str(author) if isinstance(author, str) else None,
+                            url=f"https://github.com/{UPSTREAM_REPO}/pull/{pr}",
+                        )
+                    )
+        return results

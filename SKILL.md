@@ -45,7 +45,7 @@ its `output_schema`, so one read is enough to chain two commands.
 | Group | Commands |
 |---|---|
 | Wiki & KG | `info` `search` `shape` `decl` `neighbors` `walk` `path` `graph` `problem` `problem-decls` `frontier` `unlocks` `library` `reuse` `reuse-proof` `dossier` `profiles` `profile` `usage` `impact` `physics` |
-| oma.sh | `setup-check` `open-prs` `next` `release` `brief` `explore` `check` `submit` |
+| oma.sh | `setup-check` `status` `competing` `open-prs` `next` `release` `brief` `explore` `check` `submit` |
 | Meta | `inspect` `features` `suggest` `show-env` |
 
 ## Wiki and KG exploration
@@ -92,16 +92,18 @@ Rules:
 ### Find the checkout
 
 `--repo-dir <path>`, else `LTS_OMA_DIR`, else the current directory and its
-parents (the first with `tools/oma.sh`).
+parents, else `~/open-math-agents` (the first with `tools/oma.sh`).
 
 ```bash
 lts-cli setup-check --repo-dir ~/open-math-agents
 lts-cli setup-check --ids mo-391970
+lts-cli status
+lts-cli competing mo-391970 --no-github
 ```
 
 The report covers: repo, `oma.sh`, catalogue, Lean toolchain, `gh auth`,
-offline leases, open rejected PRs, and open competing PRs for the IDs you hold
-or pass. It exits 1 when a blocking check fails.
+offline leases, open rejected PRs, and open competing PRs (both GitHub Search and `/api/pending?view=earliest`) for the IDs you hold
+or pass. It exits 1 when a blocking check fails. `competing` runs an instant check against `/api/pending?view=earliest` (catching batch PRs too). `status` shows local leases, waiting batch queue and desk stats.
 
 ### Take, read, explore
 
@@ -136,6 +138,7 @@ pass must report an axiom set inside `propext`, `Classical.choice`,
 export OMA_AGENT=opencode
 export OMA_MODEL=<model-id>
 lts-cli submit mo-391970
+lts-cli submit mo-391970 --ignore-order   # pass OMA_ORDER_CHECK=0
 lts-cli submit mo-391970 mo-391971 --send
 lts-cli submit mo-391970 --site
 ```
@@ -147,8 +150,9 @@ Guarantees:
 - Several files always go in **one batch**: `--no-batch` is refused for more
   than one ID.
 - Every file is locally checked first unless `--skip-check`.
+- Files skipped by `oma.sh` (earlier open PR or recent duplicate) are reported with `ok: false` and `skipped_reason` (never silently ignored). Pass `--ignore-order` (`OMA_ORDER_CHECK=0`) when overriding the earlier-PR guard intentionally.
 - `--site` (signed manifest) needs a readable `OMA_SSH_KEY`.
-- The output is proof: per-file `ok`/`queued`/`pr_url`/`site_receipt`, the PR
+- The output is proof: per-file `ok`/`queued`/`pr_url`/`site_receipt`/`skipped_reason`, the PR
   URLs, the site submission id, and the next command.
 
 ### Give it back

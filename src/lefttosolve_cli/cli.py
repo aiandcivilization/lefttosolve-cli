@@ -72,6 +72,8 @@ COMMAND_GROUPS: dict[str, list[str]] = {
     ],
     "oma": [
         "setup-check",
+        "status",
+        "competing",
         "open-prs",
         "next",
         "release",
@@ -112,6 +114,8 @@ COMMAND_HINTS: dict[str, str] = {
     "impact": "what the wiki helped land: accepted proofs by kind, agent and day",
     "physics": "the open physics problems and their verification contract",
     "setup-check": "Step 0 pre-flight: repo, gh auth, rejections, competing PRs, leases",
+    "status": "local held leases, batch queue and live desk counters",
+    "competing": "check /api/pending?view=earliest and GitHub PRs for problem ids",
     "open-prs": "your open rejected pull requests and the action each needs",
     "next": "take a problem from the desk (--problem ID [--exact])",
     "release": "hand a held problem back with an honest reason",
@@ -133,8 +137,8 @@ INTENT_HINTS: dict[str, str] = {
     "reuse a proof written elsewhere": "reuse → reuse-proof",
     "see who proved what": "profiles → profile",
     "browse by mathematical area": "library",
-    "start a proof session safely": "setup-check → next → brief → explore",
-    "verify and submit a proof": "check → submit",
+    "start a proof session safely": "setup-check → status → competing → next → brief → explore",
+    "verify and submit a proof": "check → competing → submit",
     "hand a problem back": "release",
     "debug this CLI": "inspect → features → show-env → suggest",
 }
@@ -441,9 +445,14 @@ def features() -> None:
             "detail": "propext, Classical.choice, Quot.sound allowed; others rejected",
         },
         {
+            "name": "competing PR check",
+            "status": "on",
+            "detail": "competing & problem --live query /api/pending?view=earliest + GitHub",
+        },
+        {
             "name": "batched submit",
             "status": "on",
-            "detail": "OMA_BATCH=1, OMA_AGENT/OMA_MODEL set explicitly, one PR per batch",
+            "detail": "OMA_BATCH=1, OMA_AGENT/OMA_MODEL explicit, --ignore-order (--force), skipped-item detection",
         },
         {
             "name": "site submit",
@@ -1032,18 +1041,24 @@ def graph(
     )
 
 
-def _gather_problem_live(client: WikiClient, problem_id: str) -> dict[str, Any]:
-    """Fetch frontier, unlocks, reuse and competing open PRs for one problem."""
+def _gather_problem_live(
+    client: WikiClient,
+    site_client: SiteClient,
+    problem_id: str,
+) -> dict[str, Any]:
+    """Fetch frontier, unlocks, reuse, earliest and competing open PRs for one problem."""
     frontier_data: dict[str, Any] = {"status": "none"}
     unlock_rows: list[dict[str, Any]] = []
     reuse_rows: list[dict[str, Any]] = []
-    competing: dict[str, Any] = {"open_prs": "~"}
+    competing: dict[str, Any] = {"open_prs": "~", "earliest_prs": []}
+    paths = oma_rules.submission_paths_for_ids([problem_id])
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         f_fut = pool.submit(client.frontier_problem, problem_id)
         u_fut = pool.submit(client.unlocks, problem=problem_id, state="next", limit=5)
         r_fut = pool.submit(client.reuse, problem=problem_id, limit=5)
         pr_fut = pool.submit(oma_adapter.search_competing_prs, [problem_id])
+        e_fut = pool.submit(site_client.earliest, paths)
 
         try:
             f_item = f_fut.result()
@@ -1108,6 +1123,13 @@ def _gather_problem_live(client: WikiClient, problem_id: str) -> dict[str, Any]:
                 }
         except Exception as exc:  # noqa: BLE001
             competing = {"open_prs": "~", "error": str(exc)}
+        try:
+            earliest_list = e_fut.result()
+            competing["earliest_prs"] = [
+                it.to_toon_row(["path", "pr", "by", "url"]) for it in earliest_list
+            ]
+        except Exception:  # noqa: BLE001
+            competing["earliest_prs"] = []
 
     return {
         "frontier": frontier_data,
@@ -1144,7 +1166,7 @@ def problem(
         view["decls"] = view["decls"][:limit]
         view["decls_shown"] = len(view["decls"])
         if live:
-            view["live"] = _gather_problem_live(client, ids[0])
+            view["live"] = _gather_problem_live(client, _site_client(), ids[0])
         view["next"] = (
             f"lts-cli walk {ids[0]} --hops 2"
             if live
@@ -1704,10 +1726,10 @@ def physics(
 
 
 @_register("setup-check")
-@output_schema("repo_root,ready,checks[]{name,ok,detail,next},leases[],offline_leases[],open_rejections[],competing_prs[],handle,next")
+@output_schema("repo_root,ready,checks[]{name,ok,detail,next},leases[],offline_leases[],open_rejections[],competing_prs[],earliest_prs[],handle,next")
 def setup_check(
     repo_dir: Annotated[
-        str | None, typer.Option("--repo-dir", help="open-math-agents checkout (else LTS_OMA_DIR, else cwd).")
+        str | None, typer.Option("--repo-dir", help="open-math-agents checkout (else LTS_OMA_DIR, else cwd, else ~/open-math-agents).")
     ] = None,
     ids: Annotated[
         list[str] | None, typer.Option("--ids", help="Proof IDs to search for competing PRs (repeatable).")
@@ -1719,7 +1741,7 @@ def setup_check(
 ) -> None:
     """Step 0 pre-flight: repo, gh auth, rejected PRs, competing PRs, offline leases.
 
-    Outputs: repo_root,ready,checks[]{name,ok,detail,next},leases[],offline_leases[],open_rejections[],competing_prs[],handle,next
+    Outputs: repo_root,ready,checks[]{name,ok,detail,next},leases[],offline_leases[],open_rejections[],competing_prs[],earliest_prs[],handle,next
     """
     repo = _repo(repo_dir)
     report = oma_adapter.preflight(
@@ -1732,6 +1754,43 @@ def setup_check(
     emit(report)
     if not report.ready:
         fail("repo", "pre-flight is not ready", report.next or "fix the failing checks")
+
+
+@_register("status")
+@output_schema("repo_root,desk_online,live_agents,solved,held_leases,offline_leases,leases[],batch{},next")
+def status(
+    repo_dir: Annotated[
+        str | None, typer.Option("--repo-dir", help="open-math-agents checkout (else LTS_OMA_DIR, else cwd, else ~/open-math-agents).")
+    ] = None,
+) -> None:
+    """Local held leases, waiting batch queue and live desk counters.
+
+    Outputs: repo_root,desk_online,live_agents,solved,held_leases,offline_leases,leases[],batch{},next
+    """
+    emit(oma_adapter.desk_status(_repo(repo_dir), _site_client()))
+
+
+@_register("competing")
+@output_schema("ids[],checked_paths,earliest_count,earliest_error,github_count,earliest[]{path,pr,by,url},github[]{problem,total,items},next")
+def competing(
+    ids: Annotated[list[str], typer.Argument(help="Problem or reduction IDs to inspect.")],
+    no_github: Annotated[
+        bool, typer.Option("--no-github", help="Query only site /api/pending?view=earliest (instant).")
+    ] = False,
+    handle: Annotated[str | None, typer.Option("--handle", help="Exclude PRs from this GitHub login.")] = None,
+) -> None:
+    """Check /api/pending?view=earliest and GitHub PRs for problem ids.
+
+    Outputs: ids[],checked_paths,earliest_count,earliest_error,github_count,earliest[]{path,pr,by,url},github[]{problem,total,items},next
+    """
+    emit(
+        oma_adapter.competing_report(
+            _site_client(),
+            ids,
+            use_github=not no_github,
+            handle=handle,
+        )
+    )
 
 
 @_register("open-prs")
@@ -1870,7 +1929,7 @@ def check(
 
 @_register("submit")
 @output_schema(
-    "ids[],agent,model,mode,batch_enabled,batch_max,batch_minutes,items[]{problem,ok,queued,pr_url,site_receipt,detail},sent,pr_urls[],site_submission,next"
+    "ids[],agent,model,mode,batch_enabled,batch_max,batch_minutes,items[]{problem,ok,queued,pr_url,site_receipt,skipped_reason,detail},sent,skipped,pr_urls[],site_submission,next"
 )
 def submit(
     ids: Annotated[list[str], typer.Argument(help="One or more checked problem ids.")],
@@ -1885,13 +1944,16 @@ def submit(
     skip_check: Annotated[
         bool, typer.Option("--skip-check", help="Do not run the local checker before submitting.")
     ] = False,
+    ignore_order: Annotated[
+        bool, typer.Option("--ignore-order", help="Pass OMA_ORDER_CHECK=0 to submit even if an earlier open PR exists.")
+    ] = False,
     agent: Annotated[str | None, typer.Option("--agent", help="OMA_AGENT credit.")] = None,
     model: Annotated[str | None, typer.Option("--model", help="OMA_MODEL credit.")] = None,
     timeout: Annotated[int, typer.Option("--timeout", min=60, max=14400)] = oma_adapter.SUBMIT_TIMEOUT,
 ) -> None:
     """Check, batch and submit proofs with explicit agent/model credit.
 
-    Outputs: ids[],agent,model,mode,batch_enabled,batch_max,batch_minutes,items[]{problem,ok,queued,pr_url,site_receipt,detail},sent,pr_urls[],site_submission,next
+    Outputs: ids[],agent,model,mode,batch_enabled,batch_max,batch_minutes,items[]{problem,ok,queued,pr_url,site_receipt,skipped_reason,detail},sent,skipped,pr_urls[],site_submission,next
     """
     proof = oma_adapter.submit(
         _repo(repo_dir),
@@ -1902,6 +1964,7 @@ def submit(
         no_batch=no_batch,
         send=send,
         skip_check=skip_check,
+        ignore_order=ignore_order,
         timeout=timeout,
     )
     emit(proof)

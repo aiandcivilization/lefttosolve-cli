@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
 
 DEFAULT_WIKI_URL = "https://wiki.lefttosolve.com"
 DEFAULT_SITE_URL = "https://lefttosolve.com"
@@ -239,6 +239,11 @@ class ProblemPayload(LtsModel):
     total_decls: int = Field(default=0, alias="totalDecls")
     progress: dict[str, Any] = Field(default_factory=dict)
 
+    @field_validator("progress", mode="before")
+    @classmethod
+    def _coerce_null_progress(cls, value: Any) -> Any:
+        return {} if value is None else value
+
 
 class DeclDetail(SearchHit):
     """GET /api/decl/<id>: a full declaration page with its provenance."""
@@ -294,6 +299,11 @@ class FrontierItem(LtsModel):
     settled: bool = False
     disproved: bool = False
     progress: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("progress", mode="before")
+    @classmethod
+    def _coerce_null_progress(cls, value: Any) -> Any:
+        return {} if value is None else value
 
 
 class FrontierPayload(LtsModel):
@@ -621,6 +631,15 @@ class CompetingPr(LtsModel):
     error: str | None = None
 
 
+class EarliestPr(LtsModel):
+    """One earliest-queued open PR returned by ``/api/pending?view=earliest``."""
+
+    path: str = ""
+    pr: int | None = None
+    by: str | None = None
+    url: str | None = None
+
+
 class PreflightReport(LtsModel):
     """The whole Step 0 answer: repo, tools, leases, rejections, competing PRs."""
 
@@ -631,6 +650,7 @@ class PreflightReport(LtsModel):
     offline_leases: list[LeaseRecord] = Field(default_factory=list)
     open_rejections: list[PendingSubmission] = Field(default_factory=list)
     competing_prs: list[CompetingPr] = Field(default_factory=list)
+    earliest_prs: list[EarliestPr] = Field(default_factory=list)
     handle: str | None = None
     next: str | None = None
 
@@ -643,6 +663,7 @@ class SubmissionItem(LtsModel):
     queued: bool = False
     pr_url: str | None = None
     site_receipt: str | None = None
+    skipped_reason: str | None = None
     detail: str | None = None
 
 
@@ -658,6 +679,7 @@ class SubmissionProof(LtsModel):
     batch_minutes: int = 60
     items: list[SubmissionItem] = Field(default_factory=list)
     sent: bool = False
+    skipped: int = 0
     pr_urls: list[str] = Field(default_factory=list)
     site_submission: str | None = None
     next: str | None = None

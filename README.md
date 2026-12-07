@@ -18,7 +18,7 @@
   <img alt="uv packaging" src="https://img.shields.io/badge/packaged%20with-uv-DE5FE9">
 </p>
 
-`lefttosolve-cli` replaces ad-hoc `curl` calls and raw `llm.txt` instructions with one standalone, structured **TOON** command line over 33 commands: explore 1.19M indexed Lean 4 declarations, walk the knowledge graph with Personalized PageRank kernels (`walk`, `path`, `graph`), inspect live problem activity (`problem --live`), find reusable proofs, run `tools/oma.sh` leases and Lean axiom checks, and submit proofs in safe batches.
+`lefttosolve-cli` replaces ad-hoc `curl` calls and raw `llm.txt` instructions with one standalone, structured **TOON** command line over 35 commands: explore 1.19M indexed Lean 4 declarations, walk the knowledge graph with Personalized PageRank kernels (`walk`, `path`, `graph`), inspect live problem activity (`problem --live`), check desk status and competing PRs (`status`, `competing`), find reusable proofs, run `tools/oma.sh` leases and Lean axiom checks, and submit proofs in safe batches.
 
 Built on top of the [Left to Solve](https://lefttosolve.com) open mathematics platform ([wiki.lefttosolve.com](https://wiki.lefttosolve.com) &middot; [`lefttosolve2/open-math-agents`](https://github.com/lefttosolve2/open-math-agents)), created by **Guillaume Baud** ([@GuillaumeAIinSF](https://x.com/GuillaumeAIinSF) &middot; [GitHub](https://github.com/GuillaumeBAUD-coder)) and **Nicolò Marotta** ([@Nicolo_Marotta](https://x.com/Nicolo_Marotta) &middot; [GitHub](https://github.com/Nick-Maro)).
 
@@ -85,10 +85,10 @@ version: 0.1.0
 package_dir: ~/lefttosolve-cli/src/lefttosolve_cli
 entrypoint: "lefttosolve_cli.cli:main"
 skill: ~/lefttosolve-cli/SKILL.md
-commands: 33
+commands: 35
 groups:
   wiki: 21
-  oma: 8
+  oma: 10
   meta: 4
 wiki_url: "https://wiki.lefttosolve.com"
 site_url: "https://lefttosolve.com"
@@ -169,6 +169,17 @@ lts-cli problem Erdos101.erdos_101 --live
 
 ---
 
+## AI Agent Skill (`skill/SKILL.md`)
+
+Using an AI coding agent? Point it straight to [`skill/SKILL.md`](skill/SKILL.md) (or copy it into your agent's skills directory) before calling `lts-cli` or touching `open-math-agents`. It teaches the agent the 4-step workflow (`status`/`competing` -> `next` -> `check` -> `submit`), the JSON/TOON schema shapes, and the anti-duplicate/timeout traps.
+
+```bash
+# Quick check any agent can run first
+lts-cli suggest "inspect competing PRs and submit a proof"
+```
+
+---
+
 ## Proof workflow (`oma.sh` + Lean 4)
 
 Every submission runs Step 0 safety checks, local Lean kernel/axiom validation (`propext`, `Classical.choice`, `Quot.sound` only), and explicit `OMA_AGENT`/`OMA_MODEL` attribution:
@@ -178,19 +189,21 @@ export OMA_AGENT=opencode OMA_MODEL=opencode-go/subq-savant-1.4-free
 export LTS_OMA_DIR=/path/to/open-math-agents
 
 lts-cli setup-check --ids mo-391970       # repo, gh auth, rejections, competing PRs, leases
+lts-cli status                            # desk lock, live agents, queue, and open PR state
+lts-cli competing mo-391970               # check earliest pending PRs on lefttosolve.com + GitHub
 lts-cli next --kind open                  # claim next target from the desk
 lts-cli brief mo-391970 --show            # inspect prior attempts & context
 lts-cli explore mo-391970                 # scaffold scratch file
 lts-cli check mo-391970                   # static scan + lake env lean + #print axioms
-lts-cli submit mo-391970 --send           # batch and submit PR (or --site with OMA_SSH_KEY)
+lts-cli submit mo-391970 --send           # batch and submit PR (or --site with OMA_SSH_KEY, --ignore-order)
 ```
 
 ---
 
-## Commands (33 total)
+## Commands (35 total)
 
 <details>
-<summary>Full command list across Wiki & KG (21), oma.sh workflow (8), and Meta (4)</summary>
+<summary>Full command list across Wiki & KG (21), oma.sh workflow (10), and Meta (4)</summary>
 
 | Group | Command | Description |
 |---|---|---|
@@ -214,6 +227,7 @@ lts-cli submit mo-391970 --send           # batch and submit PR (or --site with 
 | **Wiki & KG** | `usage` / `impact` | Wiki traffic, channels, and landed proof impact stats |
 | **Wiki & KG** | `physics` | Browse open physics problems and verification contracts |
 | **oma.sh** | `setup-check` | Step 0 pre-flight (repo, Lean toolchain, `gh auth`, rejected/competing PRs, leases) |
+| **oma.sh** | `status` / `competing` | Inspect desk lock/queue/leases (`status`) and check earliest competing PRs (`competing`) |
 | **oma.sh** | `open-prs` | Inspect your open rejected PRs and required actions |
 | **oma.sh** | `next` / `release` | Claim a desk target (`--problem`, `--exact`) or release a lease cleanly |
 | **oma.sh** | `brief` / `explore` | Fetch problem dossier brief or open a scratch Lean file |
@@ -247,6 +261,7 @@ flowchart LR
 | `src/lefttosolve_cli/core/` | Pure domain transforms, KG traversal, bounded chunk helpers (zero I/O) |
 | `src/lefttosolve_cli/adapters/` | Rate-limited `WikiClient` (`<=50 GET/10s`, `429`/`502`/`503` backoff), `SiteClient`, `oma_adapter` |
 | `docs/` | Detailed [API_SPEC.md](docs/API_SPEC.md), [FEATURES.md](docs/FEATURES.md), and `live_probes.json` |
+| `skill/SKILL.md` | Standalone portable agent skill for AI coding agents |
 | `SKILL.md`, `TECH.md`, `CONTRIBUTING.md` | Agent skill guide, technology decisions, and contributor rules |
 
 <details>

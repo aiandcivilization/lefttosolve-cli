@@ -229,6 +229,101 @@ def safe_batch_plan(ids: list[str], batch_enabled: bool) -> tuple[bool, str]:
     return True, ""
 
 
+# --- pull request shape lint ------------------------------------------------------
+# .github/workflows/check-proof.yml accepts exactly one new file under proofs/,
+# reductions/ or statements/ per pull request, and nothing else. Several files are
+# only legal inside one pull request titled "[batch] ..." (batch-pr.yml then checks,
+# merges and credits each file on its own). A pull request that breaks either rule
+# is rejected only after a runner has been spent, so the client blocks it and says
+# exactly what to do instead.
+
+PR_PATH_RE = re.compile(r"^(proofs|reductions|statements)/[A-Za-z0-9_.'-]+\.lean$")
+BATCH_TITLE_PREFIX = "[batch]"
+CHECK_PROOF_RULE = (
+    'one pull request = exactly one new file under proofs/, reductions/ or statements/; '
+    'several files must go out as ONE "[batch] ..." pull request'
+)
+
+
+def lint_pr_shape(title: str, files: list[str]) -> list[str]:
+    """Return every reason ``check-proof`` would reject this pull request."""
+    violations: list[str] = []
+    clean_title = (title or "").strip()
+    batched = clean_title.lower().startswith(BATCH_TITLE_PREFIX)
+    if not files:
+        violations.append("the pull request changes no file at all")
+    elif len(files) != 1 and not batched:
+        violations.append(
+            f"{len(files)} files in one pull request, and the title does not start with "
+            f"'{BATCH_TITLE_PREFIX}': {CHECK_PROOF_RULE}"
+        )
+    for path in files:
+        if not PR_PATH_RE.match(path):
+            violations.append(
+                f"{path}: only proofs/<id>.lean, reductions/<id>.R<n>.lean or statements/<id>.lean are accepted"
+            )
+    if len(set(files)) != len(files):
+        violations.append("the same path appears twice in the diff")
+    return violations
+
+
+def lint_pr(pr: str, *, timeout: float = 60) -> dict[str, Any]:
+    """Lint one live pull request against the upstream check-proof contract.
+
+    ``pr`` is a pull request number or URL, always read in the upstream repository:
+    a bare id never resolves to the caller's fork.
+    """
+    ref = (pr or "").strip()
+    if not ref:
+        raise OmaError("tool", "no pull request given", "lts-cli lint <pr-number|pr-url>")
+    match = re.search(r"/pull/(\d+)", ref)
+    if match:
+        ref = match.group(1)
+    if not ref.isdigit():
+        raise OmaError("tool", f"not a pull request number or url: {pr!r}", "lts-cli lint 123456")
+    if shutil.which("gh") is None:
+        raise OmaError("tool", "gh is not installed", "install the GitHub CLI, then gh auth login")
+    result = _run(
+        ["gh", "pr", "view", ref, "--repo", UPSTREAM_REPO, "--json", "number,title,state,url,files"],
+        timeout=timeout,
+    )
+    if not result.ok:
+        raise OmaError(
+            "tool",
+            tail(result.output, 400) or f"gh pr view exited {result.returncode}",
+            f"is #{ref} a pull request of {UPSTREAM_REPO}?",
+        )
+    try:
+        payload = json.loads(result.output)
+    except json.JSONDecodeError as exc:
+        raise OmaError(
+            "tool", f"gh returned invalid JSON: {exc}", "retry, or open the pull request in a browser"
+        ) from exc
+    files = [entry.get("path", "") for entry in payload.get("files") or [] if entry.get("path")]
+    title = payload.get("title") or ""
+    violations = lint_pr_shape(title, files)
+    state = payload.get("state") or "OPEN"
+    if state.upper() not in ("OPEN", "OPENED"):
+        violations.append(f"the pull request is {state.lower()}, not open")
+    hint = (
+        "nothing to fix"
+        if not violations
+        else (
+            'split it: send one file per pull request, or one "[batch] ..." pull request '
+            "through tools/oma.sh send (lts-cli submit batches for you)"
+        )
+    )
+    return {
+        "pr": int(payload.get("number") or ref),
+        "url": payload.get("url"),
+        "title": title,
+        "state": state,
+        "ok": not violations,
+        "files": files,
+        "violations": violations,
+        "hint": hint,
+    }
+
 def resolve_credit(
     agent: str | None,
     model: str | None,
@@ -1492,9 +1587,33 @@ def submit(
                 SubmissionItem(problem="send", ok=False, detail=tail(sent_result.output, 1200))
             )
 
+    lint_blocked: list[str] = []
+    if pr_urls and shutil.which("gh") is not None:
+        for url in sorted(pr_urls):
+            try:
+                report = lint_pr(url)
+            except OmaError:
+                continue  # a lint that cannot run never blocks a sent proof
+            if not report["ok"]:
+                lint_blocked.append(f"{url}: " + "; ".join(report["violations"]))
+    for detail in lint_blocked:
+        items.append(
+            SubmissionItem(
+                problem="lint",
+                ok=False,
+                detail=f"blocked by check-proof: {detail}. {CHECK_PROOF_RULE}. "
+                "Fix: lts-cli submit already batches for you; never open a multi-file PR by hand.",
+            )
+        )
+
     batch = batch_status(repo)
     skipped_count = sum(1 for item in items if item.skipped_reason)
-    if pr_urls or site_submission:
+    if lint_blocked:
+        next_hint = (
+            "close the pull request, then resubmit: lts-cli submit <id> (one [batch] PR), "
+            "or one id at a time with --no-batch"
+        )
+    elif pr_urls or site_submission:
         next_hint = "lts-cli next"
     elif any(item.skipped_reason and "#" in item.skipped_reason for item in items):
         next_hint = f"lts-cli submit {' '.join(unique)} --ignore-order"

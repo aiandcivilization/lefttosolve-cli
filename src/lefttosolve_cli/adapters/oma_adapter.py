@@ -324,6 +324,194 @@ def lint_pr(pr: str, *, timeout: float = 60) -> dict[str, Any]:
         "hint": hint,
     }
 
+# --- node claims ------------------------------------------------------------------
+# A "claim" is an open proof node plus everything that says whether someone is
+# already on it: its status on the site, its ancestors and children in the
+# reduction tree, the open upstream pull requests that touch it, and their
+# check state. `competing` answers "is someone else on this file?"; `claims`
+# answers "what is the state of this node and of the nodes around it?".
+
+
+def _pr_checks(number: int) -> dict[str, Any]:
+    """State and check summary of one upstream pull request."""
+    payload, error = gh_api_json([f"repos/{UPSTREAM_REPO}/pulls/{number}"])
+    if error is not None or not isinstance(payload, dict):
+        return {"number": number, "error": error or "unexpected payload"}
+    head = (payload.get("head") or {}).get("sha")
+    conclusions: list[str] = []
+    if head:
+        runs, run_error = gh_api_json(
+            [f"repos/{UPSTREAM_REPO}/commits/{head}/check-runs"]
+        )
+        if run_error is None and isinstance(runs, dict):
+            conclusions = [
+                str(run.get("conclusion") or run.get("status") or "")
+                for run in runs.get("check_runs") or []
+                if isinstance(run, dict)
+            ]
+    if not conclusions:
+        checks = "none"
+    elif any(c in ("failure", "cancelled", "timed_out", "action_required") for c in conclusions):
+        checks = "failure"
+    elif all(c == "success" for c in conclusions):
+        checks = "success"
+    else:
+        checks = "pending"
+    return {
+        "number": number,
+        "title": payload.get("title", ""),
+        "state": payload.get("state", ""),
+        "draft": bool(payload.get("draft")),
+        "created": (payload.get("created_at") or "")[:10],
+        "checks": checks,
+        "url": payload.get("html_url", ""),
+    }
+
+
+def _node_view(
+    client: SiteClient, node_id: str, cache: dict[str, dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """Status + parent/children of one node, straight from the site."""
+    memo = cache if cache is not None else {}
+
+    def problem(problem_id: str) -> dict[str, Any]:
+        if problem_id not in memo:
+            memo[problem_id] = client.problem(problem_id)
+        return memo[problem_id]
+
+    try:
+        record = problem(node_id)
+    except ApiError as exc:
+        return {"id": node_id, "error": str(exc)}
+    parent = record.get("parent") or None
+    solved = record.get("solved")
+    if record.get("blocked"):
+        status = "blocked"
+    elif record.get("refuted"):
+        status = "refuted"
+    elif solved is True:
+        status = "solved"
+    elif solved is False or record.get("kind") == "step":
+        status = "open"
+    else:
+        status = str(record.get("kind") or "open")
+    solution = record.get("solution") or {}
+    children: list[dict[str, Any]] = []
+    immediate_parent = parent
+    root_id = node_id
+    seen: set[str] = set()
+    while parent and parent not in seen:
+        seen.add(root_id)
+        root_id = parent
+        try:
+            parent = problem(root_id).get("parent") or None
+        except ApiError:
+            break
+    try:
+        tree = problem(root_id).get("steps") or []
+    except ApiError:
+        tree = []
+
+    def _brief(step: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": step.get("id"),
+            "status": "solved" if step.get("solved") else "open",
+            "by": step.get("reduction_by"),
+        }
+
+    for step in tree:
+        if not isinstance(step, dict):
+            continue
+        if node_id == root_id:
+            if step.get("parent") == root_id:
+                children.append(_brief(step))
+        elif step.get("parent") == node_id:
+            children.append(_brief(step))
+    siblings = [
+        _brief(step)
+        for step in tree
+        if isinstance(step, dict)
+        and immediate_parent
+        and step.get("parent") == immediate_parent
+        and step.get("id") != node_id
+    ]
+    return {
+        "id": node_id,
+        "root": root_id,
+        "status": status,
+        "kind": record.get("kind"),
+        "points": record.get("points"),
+        "live_agents": record.get("liveAgents") or 0,
+        "parent": immediate_parent,
+        "children": children,
+        "siblings": siblings,
+        "solution_pr": solution.get("pr_url"),
+        "reduction_by": record.get("reduction_by"),
+    }
+
+def claims(
+    client: SiteClient,
+    ids: list[str],
+    *,
+    tree: bool = False,
+    github: bool = True,
+) -> dict[str, Any]:
+    """One board line per proof node: status, neighbours, open PRs and checks."""
+    unique = list(dict.fromkeys(i.strip() for i in ids if i.strip()))
+    if not unique:
+        raise OmaError("tool", "no node id given", "lts-cli claims <node-id> [<node-id> ...]")
+    cache: dict[str, dict[str, Any]] = {}
+    views = [_node_view(client, node, cache) for node in unique]
+    wanted = list(unique)
+    if tree:
+        extra: list[str] = []
+        for view in views:
+            root = view.get("root")
+            if not root:
+                continue
+            try:
+                record = cache.get(root) or client.problem(root)
+            except ApiError:
+                continue
+            cache.setdefault(root, record)
+            extra.extend(
+                str(step.get("id"))
+                for step in record.get("steps") or []
+                if isinstance(step, dict) and step.get("id")
+            )
+        wanted.extend(node for node in extra if node not in wanted)
+        have = {view["id"] for view in views}
+        views.extend(
+            _node_view(client, node, cache) for node in wanted if node not in have
+        )
+    wanted = list(dict.fromkeys(wanted))
+    prs: dict[str, list[dict[str, Any]]] = {node: [] for node in wanted}
+    if github and shutil.which("gh") is not None:
+        for report in search_competing_prs(wanted):
+            for item in report.items:
+                number = item.get("number")
+                title = item.get("title", "")
+                for node in wanted:
+                    if node and node in title:
+                        prs[node].append(_pr_checks(int(number)))
+    for view in views:
+        node = view["id"]
+        view["open_prs"] = prs.get(node, [])
+        checks = {p.get("checks") for p in view["open_prs"] if p.get("checks")}
+        if view["status"] in ("solved", "refuted", "blocked"):
+            view["claim"] = "done"
+        elif view["open_prs"]:
+            view["claim"] = "taken"
+        else:
+            view["claim"] = "free"
+        view["checks"] = "failure" if "failure" in checks else ("pending" if "pending" in checks else ("success" if "success" in checks else "none"))
+    summary = {
+        "open": sum(1 for v in views if v.get("claim") == "free"),
+        "taken": sum(1 for v in views if v.get("claim") == "taken"),
+        "done": sum(1 for v in views if v.get("claim") == "done"),
+    }
+    return {"nodes": views, "counts": summary, "searched": len(wanted)}
+
 def resolve_credit(
     agent: str | None,
     model: str | None,

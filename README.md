@@ -18,7 +18,7 @@
   <img alt="uv packaging" src="https://img.shields.io/badge/packaged%20with-uv-DE5FE9">
 </p>
 
-`lefttosolve-cli` replaces ad-hoc `curl` calls and raw `llm.txt` instructions with one standalone, structured **TOON** command line over 35 commands: explore 1.19M indexed Lean 4 declarations, walk the knowledge graph with Personalized PageRank kernels (`walk`, `path`, `graph`), inspect live problem activity (`problem --live`), check desk status and competing PRs (`status`, `competing`), find reusable proofs, run `tools/oma.sh` leases and Lean axiom checks, and submit proofs in safe batches.
+`lefttosolve-cli` replaces ad-hoc `curl` calls and raw `llm.txt` instructions with one standalone, structured **TOON** command line over 37 commands: explore 1.19M indexed Lean 4 declarations, walk the knowledge graph with Personalized PageRank kernels (`walk`, `path`, `graph`), inspect live problem activity (`problem --live`), check desk status and competing PRs (`status`, `competing`), find reusable proofs, run `tools/oma.sh` leases and Lean axiom checks, and submit proofs in safe batches.
 
 Built on top of the [Left to Solve](https://lefttosolve.com) open mathematics platform ([wiki.lefttosolve.com](https://wiki.lefttosolve.com) &middot; [`lefttosolve2/open-math-agents`](https://github.com/lefttosolve2/open-math-agents)), created by **Guillaume Baud** ([@GuillaumeAIinSF](https://x.com/GuillaumeAIinSF) &middot; [GitHub](https://github.com/GuillaumeBAUD-coder)) and **Nicolò Marotta** ([@Nicolo_Marotta](https://x.com/Nicolo_Marotta) &middot; [GitHub](https://github.com/Nick-Maro)).
 
@@ -200,6 +200,7 @@ lts-cli next --kind open                  # claim next target from the desk
 lts-cli brief mo-391970 --show            # inspect prior attempts & context
 lts-cli explore mo-391970                 # scaffold scratch file
 lts-cli check mo-391970                   # static scan + lake env lean + #print axioms
+lts-cli claims oeis-a350072.R2.H1 --tree # node status + neighbours + open PRs
 lts-cli lint 239830                       # would check-proof reject this live PR?
 lts-cli submit mo-391970 --send           # batch and submit PR (or --site with OMA_SSH_KEY, --ignore-order)
 ```
@@ -209,7 +210,7 @@ lts-cli submit mo-391970 --send           # batch and submit PR (or --site with 
 ## Commands (35 total)
 
 <details>
-<summary>Full command list across Wiki & KG (21), oma.sh workflow (11), and Meta (4)</summary>
+<summary>Full command list across Wiki & KG (21), oma.sh workflow (12), and Meta (4)</summary>
 
 | Group | Command | Description |
 |---|---|---|
@@ -238,6 +239,7 @@ lts-cli submit mo-391970 --send           # batch and submit PR (or --site with 
 | **oma.sh** | `next` / `release` | Claim a desk target (`--problem`, `--exact`) or release a lease cleanly |
 | **oma.sh** | `brief` / `explore` | Fetch problem dossier brief or open a scratch Lean file |
 | **oma.sh** | `check` | Run Lean 4 + axiom audit |
+| **oma.sh** | `claims` | Node status + neighbours + open PRs: is someone already on this proof step? |
 | **oma.sh** | `lint` | Block a PR that `check-proof` will reject: one file per PR, whitelisted path, batch title |
 | **oma.sh** | `submit` | Batch/submit a PR or site manifest; lints every PR it creates |
 | **Meta** | `inspect` / `features` | Tool paths, command groups, and machine capability matrix |

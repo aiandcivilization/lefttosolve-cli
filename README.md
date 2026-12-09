@@ -182,6 +182,11 @@ lts-cli suggest "inspect competing PRs and submit a proof"
 
 ## Proof workflow (`oma.sh` + Lean 4)
 
+**One pull request = one file.** `check-proof` accepts exactly one new file under
+`proofs/`, `reductions/` or `statements/` and nothing else; several files are only
+legal inside one PR titled `[batch] ...`. `lts-cli lint <pr>` reports violations
+before a runner is spent, and `submit` lints the PRs it creates.
+
 Every submission runs Step 0 safety checks, local Lean kernel/axiom validation (`propext`, `Classical.choice`, `Quot.sound` only), and explicit `OMA_AGENT`/`OMA_MODEL` attribution:
 
 ```bash
@@ -195,6 +200,7 @@ lts-cli next --kind open                  # claim next target from the desk
 lts-cli brief mo-391970 --show            # inspect prior attempts & context
 lts-cli explore mo-391970                 # scaffold scratch file
 lts-cli check mo-391970                   # static scan + lake env lean + #print axioms
+lts-cli lint 239830                       # would check-proof reject this live PR?
 lts-cli submit mo-391970 --send           # batch and submit PR (or --site with OMA_SSH_KEY, --ignore-order)
 ```
 
@@ -203,7 +209,7 @@ lts-cli submit mo-391970 --send           # batch and submit PR (or --site with 
 ## Commands (35 total)
 
 <details>
-<summary>Full command list across Wiki & KG (21), oma.sh workflow (10), and Meta (4)</summary>
+<summary>Full command list across Wiki & KG (21), oma.sh workflow (11), and Meta (4)</summary>
 
 | Group | Command | Description |
 |---|---|---|
@@ -231,7 +237,9 @@ lts-cli submit mo-391970 --send           # batch and submit PR (or --site with 
 | **oma.sh** | `open-prs` | Inspect your open rejected PRs and required actions |
 | **oma.sh** | `next` / `release` | Claim a desk target (`--problem`, `--exact`) or release a lease cleanly |
 | **oma.sh** | `brief` / `explore` | Fetch problem dossier brief or open a scratch Lean file |
-| **oma.sh** | `check` / `submit` | Run Lean 4 + axiom audit, then batch/submit PR or site manifest |
+| **oma.sh** | `check` | Run Lean 4 + axiom audit |
+| **oma.sh** | `lint` | Block a PR that `check-proof` will reject: one file per PR, whitelisted path, batch title |
+| **oma.sh** | `submit` | Batch/submit a PR or site manifest; lints every PR it creates |
 | **Meta** | `inspect` / `features` | Tool paths, command groups, and machine capability matrix |
 | **Meta** | `suggest` / `show-env` | Intent-to-command lookup (`rapidfuzz`) and non-secret env var status |
 

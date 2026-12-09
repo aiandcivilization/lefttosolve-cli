@@ -41,7 +41,7 @@ Read `lts-cli <command> --help`: every command prints its flags and exact `outpu
 | Group | Commands |
 |---|---|
 | **Wiki & KG (21)** | `info` `search` `shape` `decl` `neighbors` `walk` `path` `graph` `problem` `problem-decls` `frontier` `unlocks` `library` `reuse` `reuse-proof` `dossier` `profiles` `profile` `usage` `impact` `physics` |
-| **oma.sh (10)** | `setup-check` `status` `competing` `open-prs` `next` `release` `brief` `explore` `check` `submit` |
+| **oma.sh (11)** | `setup-check` `status` `competing` `open-prs` `next` `release` `brief` `explore` `check` `lint` `submit` |
 | **Meta (4)** | `inspect` `features` `suggest` `show-env` |
 
 ## Wiki & Knowledge Graph Exploration
@@ -102,6 +102,13 @@ lts-cli submit oeis-a350072.R2.H1 --send
 lts-cli submit oeis-a350072.R2.H1 --no-batch
 lts-cli submit oeis-a350072.R2.H1 --ignore-order --send   # sets OMA_ORDER_CHECK=0
 lts-cli submit oeis-a350072.R2.H1 --site                  # signed with OMA_SSH_KEY
+```
+
+**One pull request = one file:** `check-proof` accepts exactly one new file under `proofs/`, `reductions/` or `statements/` and nothing else. Many files are only legal inside one PR titled `[batch] ...` (the batch job merges each file on its own). Check before/after sending:
+
+```bash
+lts-cli lint 239830     # live PR: title + files, exit 1 on any violation
+lts-cli submit <id>     # batches for you; lints the PR it creates
 ```
 
 Safety & checker rules:

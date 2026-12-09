@@ -80,6 +80,7 @@ COMMAND_GROUPS: dict[str, list[str]] = {
         "brief",
         "explore",
         "check",
+        "lint",
         "submit",
     ],
     "meta": ["inspect", "features", "suggest", "show-env"],
@@ -122,6 +123,7 @@ COMMAND_HINTS: dict[str, str] = {
     "brief": "download a problem brief: context, lemmas, references, attempts",
     "explore": "open a scratch Lean file for a held problem and compile it",
     "check": "verify a proof locally: static scan, lake/oma check, axiom audit",
+    "lint": "block a pull request that check-proof will reject (one file per PR)",
     "submit": "check, batch and submit proofs with explicit agent/model credit",
     "inspect": "what this tool is, where it is installed, how many commands",
     "features": "capability matrix: API, desk, Lean, batching, TOON, suggest",
@@ -138,7 +140,7 @@ INTENT_HINTS: dict[str, str] = {
     "see who proved what": "profiles → profile",
     "browse by mathematical area": "library",
     "start a proof session safely": "setup-check → status → competing → next → brief → explore",
-    "verify and submit a proof": "check → competing → submit",
+    "verify and submit a proof": "check → competing → lint → submit",
     "hand a problem back": "release",
     "debug this CLI": "inspect → features → show-env → suggest",
 }
@@ -1969,6 +1971,22 @@ def submit(
     )
     emit(proof)
     if any(not item.ok for item in proof.items):
+        raise typer.Exit(1)
+
+
+@_register("lint")
+@output_schema("pr,url,title,state,ok,files[],violations[],hint")
+def lint(
+    pr: Annotated[str, typer.Argument(help="Pull request number or URL in lefttosolve2/open-math-agents.")],
+    timeout: Annotated[int, typer.Option("--timeout", min=10, max=300)] = 60,
+) -> None:
+    """Block a pull request that check-proof will reject: one file per PR.
+
+    Outputs: pr,url,title,state,ok,files[],violations[],hint
+    """
+    report = oma_adapter.lint_pr(pr, timeout=timeout)
+    emit(report)
+    if not report["ok"]:
         raise typer.Exit(1)
 
 

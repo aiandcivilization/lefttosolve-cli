@@ -143,6 +143,22 @@ lts-cli submit mo-391970 mo-391971 --send
 lts-cli submit mo-391970 --site
 ```
 
+**One pull request = one file.** `check-proof` rejects any pull
+request that adds more than one file, or changes anything outside
+`proofs/`, `reductions/`, `statements/`. Only a pull request whose title starts
+with `[batch]` may carry several files (the batch job then checks and merges each
+one on its own). Never open a multi-file PR by hand: batch it with `lts-cli submit`.
+
+```bash
+lts-cli lint 239830            # before/after sending: would check-proof reject it?
+lts-cli lint https://github.com/lefttosolve2/open-math-agents/pull/239830
+```
+
+`lint` reads the live PR (title + files) from `lefttosolve2/open-math-agents`,
+lists every violation, and exits `1`. `submit` runs the same lint on every PR it
+just created and marks the submission `ok: false` with the fix when the shape is
+wrong, so a rejected shape is never reported as a success.
+
 Guarantees:
 
 - `OMA_AGENT` and `OMA_MODEL` are required: they become the `Agent:` and

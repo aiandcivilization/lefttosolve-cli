@@ -80,6 +80,7 @@ COMMAND_GROUPS: dict[str, list[str]] = {
         "brief",
         "explore",
         "check",
+        "claims",
         "lint",
         "submit",
     ],
@@ -123,6 +124,7 @@ COMMAND_HINTS: dict[str, str] = {
     "brief": "download a problem brief: context, lemmas, references, attempts",
     "explore": "open a scratch Lean file for a held problem and compile it",
     "check": "verify a proof locally: static scan, lake/oma check, axiom audit",
+    "claims": "node status + neighbours + open PRs: is someone already on this proof step?",
     "lint": "block a pull request that check-proof will reject (one file per PR)",
     "submit": "check, batch and submit proofs with explicit agent/model credit",
     "inspect": "what this tool is, where it is installed, how many commands",
@@ -140,7 +142,7 @@ INTENT_HINTS: dict[str, str] = {
     "see who proved what": "profiles → profile",
     "browse by mathematical area": "library",
     "start a proof session safely": "setup-check → status → competing → next → brief → explore",
-    "verify and submit a proof": "check → competing → lint → submit",
+    "verify and submit a proof": "claims → check → competing → lint → submit",
     "hand a problem back": "release",
     "debug this CLI": "inspect → features → show-env → suggest",
 }
@@ -1972,6 +1974,30 @@ def submit(
     emit(proof)
     if any(not item.ok for item in proof.items):
         raise typer.Exit(1)
+
+
+@_register("claims")
+@output_schema("nodes[]{id,root,status,kind,points,live_agents,parent,children[],siblings[],solution_pr,reduction_by,open_prs[],claim,checks},counts{open,taken,done},searched,next")
+def claims(
+    ids: Annotated[list[str], typer.Argument(help="Proof node ids, e.g. oeis-a350072.R2.H1.")],
+    tree: Annotated[
+        bool, typer.Option("--tree", help="Also check every node of the same reduction tree.")
+    ] = False,
+    no_github: Annotated[
+        bool, typer.Option("--no-github", help="Skip the open-PR search (site status only).")
+    ] = False,
+) -> None:
+    """Status of proof nodes and of the nodes around them: who is already on it.
+
+    Outputs: nodes[]{id,root,status,kind,points,live_agents,parent,children[],siblings[],solution_pr,reduction_by,open_prs[],claim,checks},counts{open,taken,done},searched,next
+    """
+    report = oma_adapter.claims(_site_client(), ids, tree=tree, github=not no_github)
+    report["next"] = (
+        "lts-cli competing <node>"
+        if report["counts"]["taken"]
+        else "lts-cli next --problem <node> --exact"
+    )
+    emit(report)
 
 
 @_register("lint")

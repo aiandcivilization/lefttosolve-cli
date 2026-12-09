@@ -119,6 +119,25 @@ lts-cli explore mo-391970                     # scratch file, compiled
 content starts with `offline-` is a degraded assignment: work it normally, it
 needs no server release.
 
+### Is someone already on this node?
+
+```bash
+lts-cli claims oeis-a350072.R2.H1          # node status + parent/children/siblings + open PRs
+lts-cli claims oeis-a350072.R2.H1 --tree   # every node of the same reduction tree
+lts-cli claims <node> --no-github          # site status only
+```
+
+Each node gives `status` (`open`/`solved`/`refuted`/`blocked`), `parent`,
+`children[]`, `siblings[]`, `live_agents`, `solution_pr`, the open upstream pull
+requests touching it with their `checks` (`success`/`failure`/`pending`/`none`)
+and a `claim` verdict:
+
+- `free` — open, nobody pushed a proof;
+- `taken` — open, an open PR is already on it (look at `checks` before spending compute);
+- `done` — solved, refuted or blocked (a PR may still be a shorter-proof replacement).
+
+Use it before `next`: it is the only command that answers "what is the state of
+this step **and** of the steps around it".
 ### Check before you submit
 
 ```bash

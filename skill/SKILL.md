@@ -28,7 +28,7 @@ Python `3.12+` only for all Wiki/KG queries. Desk submissions additionally need 
 ## Discovery & Meta Commands
 
 ```bash
-lts-cli inspect                 # package dir, version, 35 commands across 3 groups
+lts-cli inspect                 # package dir, version, 37 commands across 3 groups
 lts-cli features                # active capabilities & installed tools
 lts-cli suggest "find a lemma"   # intent -> matching command
 lts-cli show-env                # check env var presence without printing values
@@ -36,12 +36,12 @@ lts-cli show-env                # check env var presence without printing values
 
 Read `lts-cli <command> --help`: every command prints its flags and exact `output_schema`.
 
-## Command Map (35 Commands)
+## Command Map (37 Commands)
 
 | Group | Commands |
 |---|---|
 | **Wiki & KG (21)** | `info` `search` `shape` `decl` `neighbors` `walk` `path` `graph` `problem` `problem-decls` `frontier` `unlocks` `library` `reuse` `reuse-proof` `dossier` `profiles` `profile` `usage` `impact` `physics` |
-| **oma.sh (11)** | `setup-check` `status` `competing` `open-prs` `next` `release` `brief` `explore` `check` `lint` `submit` |
+| **oma.sh (12)** | `setup-check` `status` `competing` `open-prs` `next` `release` `brief` `explore` `check` `claims` `lint` `submit` |
 | **Meta (4)** | `inspect` `features` `suggest` `show-env` |
 
 ## Wiki & Knowledge Graph Exploration
@@ -87,6 +87,7 @@ lts-cli status
 
 # 2. Take a target cleanly
 lts-cli next --kind open --level solid
+lts-cli claims oeis-a350072.R2.H1          # status + neighbours + open PRs (free/taken/done)
 lts-cli next --problem oeis-a350072.R2.H1 --exact
 lts-cli brief oeis-a350072.R2.H1 --show
 lts-cli explore oeis-a350072.R2.H1
